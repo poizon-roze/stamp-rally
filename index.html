@@ -35,21 +35,22 @@ nav button.on{color:var(--acc)}
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let db=null,spots=[],visits=[],pos=null,tab='rally',msg='',adding=false,askpos=false,gpsOnly=false,help=null,meta={};
-const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('stamprally',1);r.onupgradeneeded=()=>['spots','visits'].forEach(n=>r.result.createObjectStore(n,{keyPath:'id'}));r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+let db=null,spots=[],visits=[],pos=null,tab='rally',msg='',adding=false,askpos=false,gpsOnly=true,help=null,life=0,meta={};
+const open=()=>new Promise((res,rej)=>{const r=indexedDB.open('stamprally',2);r.onupgradeneeded=()=>['spots','visits','meta'].forEach(n=>{if(!r.result.objectStoreNames.contains(n))r.result.createObjectStore(n,{keyPath:'id'})});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const tx=(s,m,f)=>new Promise((res,rej)=>{const t=db.transaction(s,m),o=f(t.objectStore(s));t.oncomplete=()=>res(o&&o.result);t.onerror=()=>rej(t.error)});
 const put=async(s,v)=>{if(db)try{await tx(s,'readwrite',o=>o.put(v))}catch(e){msg='Save failed: '+e.message}};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const RAD=300,MS=[[3,'☕','One coffee'],[5,'☕🥐','One coffee + one Ginza bakery item'],[10,'🍫','One premium chocolate']];
-const mk=t=>{const d=new Date(t);return d.getFullYear()+'-'+(d.getMonth()+1)},dayKey=t=>mk(t)+'-'+new Date(t).getDate();
+const mk=t=>new Date(t+324e5).toISOString().slice(0,7),dayKey=t=>new Date(t+324e5).toISOString().slice(0,10);
 function cards(){const c=[];for(const v of [...visits].sort((a,b)=>a.t-b.t)){let k=c[c.length-1];if(!k||k.m!==mk(v.t)||k.v.length>=10){k={m:mk(v.t),v:[]};c.push(k)}k.v.push(v)}return c}
 function curCard(){const all=cards(),l=all[all.length-1],fresh=!(l&&l.m===mk(Date.now())&&l.v.length<10);return{all,k:fresh?{m:mk(Date.now()),v:[]}:l,n:fresh?all.length+1:all.length}}
 function gridHTML(){const {k,n}=curCard(),nx=MS.find(x=>x[0]>k.v.length);let g='';
  for(let i=0;i<10;i++){const v=k.v[i],m=MS.find(x=>x[0]===i+1);g+=v?`<div class="slot on" title="${esc(v.name)}">${stamp(v.name,v.t,v.id)}<small>${i+1}</small></div>`:`<div class="slot"><span>${m?m[1]:''}</span><small>${i+1}</small></div>`}
- return `<div class="card"><div class="row"><b>Card ${n} · ${new Date().toLocaleString([], {month:'long',year:'numeric'})}</b><span class="pill">${k.v.length}/10</span></div><div class="grid" style="margin-top:8px">${g}</div><p class="sub" style="margin:8px 0 0">${nx?`${nx[0]-k.v.length} more for ${nx[1]} ${nx[2]}`:'Card complete!'}<br>1 stamp per spot per day (resets 00:00) · card resets at 10 stamps or month end · lifetime ${visits.length} stamps</p></div>`}
-function rewardsHTML(){const {all}=curCard(),last=all[all.length-1];let r='';
- all.forEach(k=>MS.forEach(m=>{if(k.v.length<m[0])return;const tv=k.v[m[0]-1],red=tv.redeemed&&tv.redeemed[m[0]];if(red&&k!==last)return;r+=`<div class="row" style="margin:6px 0"><span>${m[1]} ${m[2]}<br><small class="sub">earned ${when(tv.t)}</small></span><button class="${red?'alt':''}" data-act="redeem" data-id="${tv.id}" data-m="${m[0]}">${red?'Redeemed ✓':'Mark redeemed'}</button></div>`}));
- return r?`<div class="card"><b>🎁 Rewards</b>${r}</div>`:''}
+ return `<div class="card"><div class="row"><b>Card ${n} · ${new Date().toLocaleString([], {month:'long',year:'numeric',timeZone:'Asia/Tokyo'})}</b><span class="pill">${k.v.length}/10</span></div><div class="grid" style="margin-top:8px">${g}</div><p class="sub" style="margin:8px 0 0">${nx?`${nx[0]-k.v.length} more for ${nx[1]} ${nx[2]}`:'Card complete!'}<br>1 stamp per spot per day (resets 00:00) · card resets at 10 stamps or month end · lifetime ${Math.max(life,visits.length)} stamps</p></div>`}
+function rewardsHTML(){const {all}=curCard(),it=[];
+ all.forEach(k=>MS.forEach(m=>{if(k.v.length<m[0])return;const tv=k.v[m[0]-1];if(!(tv.redeemed&&tv.redeemed[m[0]]))it.push([tv,m])}));
+ it.sort((a,b)=>b[0].t-a[0].t);
+ return it.length?`<div class="card"><b>🎁 Rewards</b>${it.map(([tv,m])=>`<div class="row" style="margin:6px 0"><span>${m[1]} ${m[2]}<br><small class="sub">earned ${when(tv.t)}</small></span><button data-act="redeem" data-id="${tv.id}" data-m="${m[0]}">Mark redeemed</button></div>`).join('')}</div>`:''}
 function mapHTML(){const pts=spots.map(s=>({...s,n:visits.filter(v=>v.spotId===s.id).length}));
  let h='<h1>Map</h1><p class="sub">Offline sketch map, north is up. Tap a spot to open Apple Maps.</p>';
  if(!pts.length&&!pos)return h+'<div class="card sub">Add a spot or enable GPS to see points here.</div>';
@@ -60,14 +61,24 @@ function mapHTML(){const pts=spots.map(s=>({...s,n:visits.filter(v=>v.spotId===s
  return h+`<div class="card"><svg viewBox="0 0 ${W} ${H}" style="width:100%;background:var(--bg);border-radius:10px">${s}</svg><p class="sub" style="margin:8px 0 0">Green = stamped · hollow = not yet · dashed ring = 300 m stamp zone · blue = you</p></div>`}
 function monthHTML(){if(!visits.length)return '';const by={},cs=cards();for(const v of visits)(by[mk(v.t)]=by[mk(v.t)]||[]).push(v);
  const top=k=>Math.max(...by[k].map(v=>v.t));
- let r='';for(const k of Object.keys(by).sort((a,b)=>top(b)-top(a))){const L=by[k],lab=new Date(L[0].t).toLocaleString([], {month:'long',year:'numeric'}),pl=new Set(L.map(v=>v.spotId)).size,dy=new Set(L.map(v=>dayKey(v.t))).size,cd=cs.filter(c=>c.m===k&&c.v.length>=10).length,rw=cs.filter(c=>c.m===k).reduce((s,c)=>s+MS.filter(m=>c.v.length>=m[0]).length,0);
+ let r='';for(const k of Object.keys(by).sort((a,b)=>top(b)-top(a))){const L=by[k],lab=new Date(L[0].t).toLocaleString([], {month:'long',year:'numeric',timeZone:'Asia/Tokyo'}),pl=new Set(L.map(v=>v.spotId)).size,dy=new Set(L.map(v=>dayKey(v.t))).size,cd=cs.filter(c=>c.m===k&&c.v.length>=10).length,rw=cs.filter(c=>c.m===k).reduce((s,c)=>s+MS.filter(m=>c.v.length>=m[0]).length,0);
   r+=`<div style="margin-top:8px"><b>${lab}</b><div class="sub" style="margin:0">${L.length} stamps · ${pl} places · ${dy} days · ${cd} cards done · ${rw} rewards</div></div>`}
  return `<div class="card"><b>📊 Monthly summary</b>${r}</div>`}
 function helpHTML(s){const r=(l,x)=>`<div class="row" style="margin-top:6px;flex-wrap:nowrap"><span style="min-width:0;word-break:break-word"><small class="sub">${l}</small><br>${esc(x)}</span><button class="alt" data-act="cp" data-txt="${esc(x)}">Copy</button></div>`;
  return `<div style="margin-top:8px;border-top:1px dashed var(--line);padding-top:6px"><small class="sub">Shortcuts › Automation › Arrive. Search the place or drop a pin at these coordinates, then add Show Notification and Open URLs.</small>${r('Notification text',`You're near ${s.name}! Open Stamp Rally to stamp.`)}${r('Coordinates',s.lat+', '+s.lng)}${r('App link',location.href.split('#')[0])}</div>`}
+const saveLife=()=>put('meta',{id:'lifetime',n:life});
+const strip=v=>{for(const k of ['lat','lng','acc','d','manual'])delete v[k];return v};
+const del=async(st,id)=>{if(db)try{await tx(st,'readwrite',o=>o.delete(id))}catch(e){}};
+function toast(t,i){const o=document.createElement('div');o.textContent=t;o.style.cssText='position:fixed;left:14px;right:14px;z-index:100;background:var(--card);color:var(--ink);border:1px solid var(--acc);border-radius:12px;padding:12px;font-size:14px;top:calc(env(safe-area-inset-top,0px) + '+(10+i*58)+'px)';o.onclick=()=>o.remove();document.body.appendChild(o);setTimeout(()=>o.remove(),10000)}
+async function housekeep(){const now=Date.now(),gone=[];
+ for(const v of visits)if('lat' in v||'lng' in v||'acc' in v||'d' in v||'manual' in v){strip(v);await put('visits',v)}
+ for(const sp of [...spots]){if(!sp.created){sp.created=now;await put('spots',sp)}
+  const last=Math.max(sp.created,...visits.filter(v=>v.spotId===sp.id).map(v=>v.t));
+  if(now-last>30*864e5){spots=spots.filter(x=>x.id!==sp.id);await del('spots',sp.id);gone.push(sp.name)}}
+ gone.forEach((n,i)=>toast(n+' expired. Delete its Shortcut.',i))}
 function popup(h){const o=document.createElement('div');o.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:99;padding:20px';o.innerHTML=`<div class="card" style="max-width:340px;width:100%;text-align:center">${h}<button data-ok style="margin-top:8px;width:100%">Nice!</button></div>`;o.querySelector('[data-ok]').onclick=()=>o.remove();o.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{tab=b.dataset.go;o.remove();view()});document.body.appendChild(o)}
 function stampPopup(v){const k=cards().find(c=>c.v.includes(v)),n=k.v.length,m=MS.find(x=>x[0]===n);
- return `<div class="sub">New stamp collected!</div>${stamp(v.name,v.t,v.id)}<h2 style="margin:4px 0">${esc(v.name)}</h2><p style="margin:0">Stamp ${n} of 10 on this card</p>${m?`<div style="font-size:42px;margin-top:8px">${m[1]}</div><b>Reward unlocked: ${m[2]}</b><p class="sub">Find it under 🎁 Rewards on the Rally tab.</p>`:''}${n===10?'<p><b>Card complete!</b> A fresh card starts with your next stamp.</p>':''}<button class="alt" data-go="journal" style="margin-top:10px;width:100%">📷 Add sketch in Journal</button>`}
+ return `<div class="sub">New stamp collected!</div>${stamp(v.name,v.t,v.id)}<h2 style="margin:4px 0">${esc(v.name)}</h2><p style="margin:0">Stamp ${n} of 10 on this card</p>${m?`<div style="font-size:42px;margin-top:8px">${m[1]}</div><b>Reward unlocked: ${m[2]}</b><p class="sub">Find it under 🎁 Rewards on the Rally tab.</p>`:''}${n===10?'<p><b>Card complete!</b> A fresh card starts with your next stamp.</p>':''}<button class="alt" data-go="journal" style="margin-top:10px;width:100%">📷 Add picture in Journal</button>`}
 const dist=(a,b,c,d)=>{const R=6371000,r=x=>x*Math.PI/180,h=Math.sin(r(c-a)/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(r(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
 const fmt=m=>m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km';
 const when=t=>new Date(t).toLocaleString([], {dateStyle:'medium',timeStyle:'short'});
@@ -80,8 +91,8 @@ function view(){
  $('#nav').innerHTML=[['rally','📍 Rally'],['map','🗺️ Map'],['journal','📖 Journal'],['backup','💾 Backup']].map(([k,l])=>`<button class="${tab===k?'on':''}" data-tab="${k}">${l}</button>`).join('');
  let h=(msg?`<div class="msg">${esc(msg)}</div>`:'');
  if(tab==='rally'){
-  const list=spots.map(s=>({...s,d:pos?dist(pos.latitude,pos.longitude,s.lat,s.lng):null})).sort((a,b)=>(a.d??1e12)-(b.d??1e12));
-  h+=`<h1>Stamp Rally</h1><p class="sub">${pos?(pos.manual?'Manual position':`GPS ±${Math.round(pos.accuracy)} m`):'GPS not active'} · ${new Set(visits.map(v=>v.spotId)).size}/${spots.length} stamped</p>
+  const list=spots.map(s=>({...s,td:visits.some(v=>v.spotId===s.id&&dayKey(v.t)===dayKey(Date.now())),d:pos?dist(pos.latitude,pos.longitude,s.lat,s.lng):null})).sort((a,b)=>(a.td-b.td)||((a.d??1e12)-(b.d??1e12)));
+  h+=`<h1>Stamp Rally</h1><p class="sub">${pos?`GPS ±${Math.round(pos.accuracy)} m`:'GPS not active'}</p>
   <div class="row"><button data-act="gps">${pos?'Refresh GPS':'Enable GPS'}</button><button class="alt" data-act="addtoggle">${adding?'Cancel':'+ Add spot'}</button>${gpsOnly?'':`<button class="alt" data-act="postoggle">${askpos?'Close':'Set position manually'}</button>`}</div>`;
   if(askpos&&!gpsOnly)h+=`<div class="card"><b>Set my position</b><p class="sub">In Apple Maps, long-press the spot, swipe up, and copy the coordinates. Paste them here.</p><input id="p-ll" placeholder="35.6586, 139.7454" inputmode="decimal"><button data-act="setpos">Use this position</button></div>`;
   if(adding)h+=`<div class="card"><b>New spot</b><input id="n-name" placeholder="Name (e.g. Senso-ji)"><div class="row"><input id="n-lat" placeholder="Latitude" inputmode="decimal" value="${pos?pos.latitude.toFixed(6):''}" style="flex:1"><input id="n-lng" placeholder="Longitude" inputmode="decimal" value="${pos?pos.longitude.toFixed(6):''}" style="flex:1"></div><p class="sub">Stamp radius: 300 m</p><p class="sub">Tip: enable GPS first to fill in where you stand now.</p><button data-act="savespot">Save spot</button></div>`;
@@ -96,23 +107,22 @@ function view(){
   h+=monthHTML();
   if(!visits.length)h+=`<div class="card sub">Stamp a spot and your entry will appear here.</div>`;
   for(const v of [...visits].sort((a,b)=>b.t-a.t)){const s=spots.find(x=>x.id===v.spotId);
-   h+=`<div class="card"><div class="row" style="flex-wrap:nowrap">${stamp(v.name||s?.name||'?',v.t,v.id)}<div style="flex:1"><b>${esc(v.name)}</b><div class="sub" style="margin:0">${when(v.t)}<br>${v.lat.toFixed(5)}, ${v.lng.toFixed(5)} · ${v.manual?'manual position':'±'+Math.round(v.acc)+' m'} · ${fmt(v.d)} from marker</div></div></div>
-   ${v.photo?`<img class="photo" src="${v.photo}" alt="Sketch">`:''}
-   <label class="btn alt" style="display:block;text-align:center;margin-top:8px">${v.photo?'Replace sketch photo':'📷 Photograph sketch'}<input type="file" accept="image/*" capture="environment" hidden data-photo="${v.id}"></label>
+   h+=`<div class="card"><div class="row" style="flex-wrap:nowrap">${stamp(v.name||s?.name||'?',v.t,v.id)}<div style="flex:1"><b>${esc(v.name)}</b><div class="sub" style="margin:0">${when(v.t)}</div></div></div>
+   ${v.photo?`<img class="photo" src="${v.photo}" alt="Picture">`:''}
+   <label class="btn alt" style="display:block;text-align:center;margin-top:8px">${v.photo?'Replace picture':'📷 Add picture'}<input type="file" accept="image/*" capture="environment" hidden data-photo="${v.id}"></label>
    <textarea rows="3" placeholder="Notes about this place…" data-note="${v.id}">${esc(v.note||'')}</textarea></div>`}
  }
  if(tab==='backup'){
   const mb=(JSON.stringify(visits).length/1048576).toFixed(1);
   h+=`<h1>Backup</h1><p class="sub">${spots.length} spots · ${visits.length} journal entries · about ${mb} MB<br>Last backup: ${meta.last?when(meta.last):'never'}</p>
-  <div class="card"><b>Save backup file</b><p class="sub">One .json file with every spot, stamp, note and sketch photo. Save it to Files or iCloud Drive.</p><button data-act="export">Save backup file</button></div>
+  <div class="card"><b>Save backup file</b><p class="sub">One .json file with every spot, stamp, note and picture. Save it to Files or iCloud Drive.</p><button data-act="export">Save backup file</button></div>
   <div class="card"><b>Copy backup as text</b><p class="sub">Fallback if saving a file is unavailable. Paste into Notes.</p><button class="alt" data-act="copy">Copy to clipboard</button></div>
   <div class="card"><b>Restore</b><p class="sub">Merges a backup file into this device. Nothing is overwritten or deleted.</p><input type="file" accept=".json,application/json" data-restore="1"></div>
-  <div class="card"><label class="row" style="flex-wrap:nowrap"><span><b>GPS only</b><br><small class="sub">Turns off manual position, so every stamp needs real GPS.</small></span><input type="checkbox" data-gps ${gpsOnly?'checked':''} style="width:auto"></label></div>
   <p class="sub">Browser storage can be cleared by iOS if the page goes unused for weeks. Back up after each trip.</p>`;
  }
  $('#app').innerHTML=h;
 }
-const backup=()=>JSON.stringify({app:'stamp-rally',v:1,exported:Date.now(),spots,visits});
+const backup=()=>JSON.stringify({app:'stamp-rally',v:1,exported:Date.now(),spots,visits,lifetime:Math.max(life,visits.length)});
 async function mark(){meta.last=Date.now();try{localStorage.setItem('sr-last',meta.last)}catch(e){}}
 document.addEventListener('click',async e=>{
  const t=e.target.closest('button');if(!t)return;
@@ -130,36 +140,39 @@ document.addEventListener('click',async e=>{
   else{pos={latitude:m[0],longitude:m[1],accuracy:0,manual:true};askpos=false;msg='Position set manually. Tap Verify & stamp at a spot.'}}
  if(a==='savespot'){const name=$('#n-name').value.trim(),lat=parseFloat($('#n-lat').value),lng=parseFloat($('#n-lng').value);
   if(!name||isNaN(lat)||isNaN(lng)||Math.abs(lat)>90||Math.abs(lng)>180)msg='Enter a name and valid coordinates.';
-  else{const s={id:uid(),name,lat,lng,radius:300};spots.push(s);await put('spots',s);adding=false}}
+  else{const s={id:uid(),name,lat,lng,radius:300,created:Date.now()};spots.push(s);await put('spots',s);adding=false}}
  if(a==='checkin'){const s=spots.find(x=>x.id===t.dataset.id);if(!(pos&&pos.manual&&!gpsOnly)){msg='Checking your GPS…';view();pos=await getPos()}
   const d=dist(pos.latitude,pos.longitude,s.lat,s.lng);
   if(!pos.manual&&pos.accuracy>100)msg=`GPS too fuzzy (±${Math.round(pos.accuracy)} m). Step outside and try again.`;
   else if(visits.some(x=>x.spotId===s.id&&dayKey(x.t)===dayKey(Date.now())))msg=`You already stamped ${s.name} today. Come back after midnight.`;
   else if(d>RAD)msg=`Not there yet: you are ${fmt(d)} from ${s.name} (need within ${RAD} m).`;
-  else{const v={id:uid(),spotId:s.id,name:s.name,t:Date.now(),lat:pos.latitude,lng:pos.longitude,acc:pos.accuracy,manual:!!pos.manual,d,note:'',photo:''};visits.push(v);await put('visits',v);popup(stampPopup(v));msg=''}}
+  else{const v={id:uid(),spotId:s.id,name:s.name,t:Date.now(),note:'',photo:''};visits.push(v);await put('visits',v);life=Math.max(life+1,visits.length);await saveLife();popup(stampPopup(v));msg=''}}
  if(a==='export'){const dl=window.claude?await claude.use('downloads'):null;const name=`stamp-rally-${new Date().toISOString().slice(0,10)}.json`;
   if(!dl){const u=URL.createObjectURL(new Blob([backup()],{type:'application/json'})),l=document.createElement('a');l.href=u;l.download=name;l.click();await mark();msg='Backup downloaded.'}else{await dl.save({filename:name,data:backup()});await mark();msg='Backup saved.'}}
  if(a==='copy'){await navigator.clipboard.writeText(backup());await mark();msg='Backup copied. Paste it into Notes.'}
- }catch(err){const g=err&&(err.code===1||err.code===2||err.code===3||/Geoloc/.test(err.message||''));if(g)askpos=true;
-  msg=err.code==='declined'?'Save cancelled.':(g?(gpsOnly?'GPS is blocked or unavailable. Turn off GPS only in the Backup tab to use manual position.':'GPS is blocked or unavailable in this page. Set your position manually below.'):err.message||'Something went wrong.')}
+ }catch(err){const g=err&&(err.code===1||err.code===2||err.code===3||/Geoloc/.test(err.message||''));
+  msg=err.code==='declined'?'Save cancelled.':(g?(err.code===1?'Location is off for this page. Allow Safari Websites in Settings › Privacy & Security › Location Services.':'Location unavailable. Move somewhere with better reception and try again.'):err.message||'Something went wrong.')}
  view()});
 document.addEventListener('change',async e=>{
  const t=e.target;
  try{
- if(t.dataset.photo&&t.files[0]){const v=visits.find(x=>x.id===t.dataset.photo);v.photo=await shrink(t.files[0]);await put('visits',v);msg='Sketch saved.';view()}
- if(t.dataset.gps!==undefined){gpsOnly=t.checked;try{localStorage.setItem('sr-gps',gpsOnly?'1':'0')}catch(e){}if(gpsOnly&&pos&&pos.manual)pos=null;view()}
+ if(t.dataset.photo&&t.files[0]){const v=visits.find(x=>x.id===t.dataset.photo);v.photo=await shrink(t.files[0]);await put('visits',v);msg='Picture saved.';view()}
  if(t.dataset.note){const v=visits.find(x=>x.id===t.dataset.note);v.note=t.value;await put('visits',v)}
  if(t.dataset.restore&&t.files[0]){const j=JSON.parse(await t.files[0].text());if(j.app!=='stamp-rally')throw new Error('Not a Stamp Rally backup.');
   let n=0;for(const s of j.spots||[])if(!spots.some(x=>x.id===s.id)){spots.push(s);await put('spots',s)}
-  for(const v of j.visits||[])if(!visits.some(x=>x.id===v.id)){visits.push(v);await put('visits',v);n++}
-  msg=`Restored ${n} new entries.`;view()}
+  for(const v of j.visits||[])if(!visits.some(x=>x.id===v.id)){strip(v);visits.push(v);await put('visits',v);n++}
+  life=Math.max(life,j.lifetime||0,visits.length);await saveLife();msg=`Restored ${n} new entries.`;view()}
  }catch(err){msg=err.message;view()}});
 (async()=>{
  try{db=await open();spots=await tx('spots','readonly',o=>o.getAll());visits=await tx('visits','readonly',o=>o.getAll());
+  const lm=await tx('meta','readonly',o=>o.get('lifetime'));life=Math.max(lm?lm.n:0,visits.length);
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}
  catch(e){msg='Storage unavailable: entries will vanish when you close this page. Back up often.'}
  try{meta.last=+localStorage.getItem('sr-last')||0}catch(e){}
- try{gpsOnly=localStorage.getItem('sr-gps')==='1'}catch(e){}
+ await housekeep();
+ let day=dayKey(Date.now());
  view();
+ setInterval(()=>{const d=dayKey(Date.now());if(d!==day){day=d;housekeep().then(view)}},30000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)housekeep().then(()=>{day=dayKey(Date.now());view()})});
 })();
 </script></body></html>
